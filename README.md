@@ -37,6 +37,24 @@ of pasting screenshots.
 
 4. Restart Claude Desktop. You should see "faceit" as a connected MCP server.
 
+## Using it from Claude web (claude.ai)
+
+Claude Desktop runs this server locally over stdio. Claude web can't spawn a
+local process, so it needs the server hosted somewhere and reachable over
+HTTPS via the MCP Streamable HTTP transport, exposed here at `api/mcp.ts`.
+
+1. Deploy this repo to Vercel (or any Node host that runs `api/mcp.ts` as an
+   HTTP endpoint).
+2. In the deployment's environment variables, set:
+   - `FACEIT_API_KEY` — your FACEIT API key
+   - `MCP_ACCESS_TOKEN` — a secret you generate yourself (e.g. `openssl rand
+     -hex 24`). Anyone who can reach the URL and knows this token can query
+     your FACEIT key through the connector, so keep it private.
+3. In claude.ai: **Settings → Connectors → Add custom connector**, and use
+   `https://<your-deployment>.vercel.app/api/mcp` as the URL. If prompted for
+   auth, use the `MCP_ACCESS_TOKEN` value as a bearer token
+   (`Authorization: Bearer <token>`).
+
 ## Tools exposed
 
 - `faceit_find_player` — look up a player by nickname, get their player_id
