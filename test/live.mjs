@@ -43,8 +43,8 @@ async function main() {
   try {
     const tools = await client.listTools();
     check(
-      "server lists all 5 tools",
-      tools.tools.length === 5,
+      "server lists all 6 tools",
+      tools.tools.length === 6,
       `got ${tools.tools.length}: ${tools.tools.map((t) => t.name).join(", ")}`
     );
 
@@ -103,6 +103,18 @@ async function main() {
     } else {
       console.log("SKIP: no matches found for test player, skipping match detail/stats checks");
     }
+
+    // 6. weakness analysis
+    const weaknessResult = await client.callTool({
+      name: "faceit_analyze_weaknesses",
+      arguments: { player_id: playerId, game_id: "cs2", num_matches: 5 },
+    });
+    const weaknessAnalysis = parseToolText(weaknessResult);
+    check(
+      "faceit_analyze_weaknesses returns analysis",
+      typeof weaknessAnalysis?.matches_analyzed === "number" && Array.isArray(weaknessAnalysis?.weaknesses),
+      JSON.stringify(weaknessAnalysis).slice(0, 200)
+    );
   } finally {
     await client.close();
   }

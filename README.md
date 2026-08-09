@@ -44,6 +44,7 @@ of pasting screenshots.
 - `faceit_get_match_history` — recent match list for a player
 - `faceit_get_match_stats` — full per-round, per-player stats for one match
 - `faceit_get_match_details` — teams, competition, result for one match
+- `faceit_analyze_weaknesses` — averages a player's last N matches and flags which stat areas (K/D, ADR, headshot %, entry success, clutch conversion, utility/flash usage) fall below typical benchmarks
 
 ## Notes
 
