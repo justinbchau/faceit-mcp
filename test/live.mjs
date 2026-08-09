@@ -31,6 +31,10 @@ function parseToolText(result) {
   return text ? JSON.parse(text) : undefined;
 }
 
+function toolText(result) {
+  return result?.content?.[0]?.text ?? "";
+}
+
 async function main() {
   const transport = new StdioClientTransport({
     command: process.execPath,
@@ -43,8 +47,8 @@ async function main() {
   try {
     const tools = await client.listTools();
     check(
-      "server lists all 5 tools",
-      tools.tools.length === 5,
+      "server lists all 7 tools",
+      tools.tools.length === 7,
       `got ${tools.tools.length}: ${tools.tools.map((t) => t.name).join(", ")}`
     );
 
@@ -102,6 +106,34 @@ async function main() {
       check("faceit_get_match_stats returns rounds", Array.isArray(matchStats?.rounds) && matchStats.rounds.length > 0, JSON.stringify(matchStats).slice(0, 200));
     } else {
       console.log("SKIP: no matches found for test player, skipping match detail/stats checks");
+    }
+
+    // 6. weakness analysis
+    const weaknessResult = await client.callTool({
+      name: "faceit_analyze_weaknesses",
+      arguments: { player_id: playerId, game_id: "cs2", num_matches: 5 },
+    });
+    const weaknessText = toolText(weaknessResult);
+    check(
+      "faceit_analyze_weaknesses returns analysis",
+      weaknessText.startsWith("Weakness analysis"),
+      weaknessText.slice(0, 200)
+    );
+
+    // 7. single-match analysis vs a pro reference player
+    if (matchId) {
+      const vsProResult = await client.callTool({
+        name: "faceit_analyze_match_vs_pro",
+        arguments: { match_id: matchId, player_id: playerId, pro_nickname: "donk666" },
+      });
+      const vsProText = toolText(vsProResult);
+      check(
+        "faceit_analyze_match_vs_pro returns analysis",
+        vsProText.includes(matchId) && vsProText.includes("donk666"),
+        vsProText.slice(0, 200)
+      );
+    } else {
+      console.log("SKIP: no matches found for test player, skipping match-vs-pro check");
     }
   } finally {
     await client.close();
