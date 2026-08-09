@@ -111,52 +111,49 @@ server.tool(
   }
 );
 
-// --- Benchmark bands used to flag weak areas from a player's own match average ---
-// weakBelow: average at/below this value is flagged as a weakness.
-// Only metrics with enough sample opportunities (see MIN_OPPORTUNITIES) are considered.
+// --- Metrics compared between a player's recent-match average and their own
+// FACEIT lifetime average for the same stat (from /players/{id}/stats/{game}).
+// The lifetime average is real, FACEIT-computed data for that specific player —
+// not an invented global benchmark — so a recent average that trails it by
+// WEAKNESS_MARGIN or more represents a genuine dip from their own established level.
+const WEAKNESS_MARGIN = 0.1; // flag when recent average is >=10% below lifetime average
+
 const WEAKNESS_METRICS: {
-  key: string;
+  matchKey: string; // field name in a per-match player_stats blob
+  lifetimeKey: string; // field name in the lifetime stats blob
   label: string;
-  weakBelow: number;
-  higherIsBetter: boolean;
-  opportunityKey?: string; // if set, only average over matches where this stat was > 0
+  opportunityKey?: string; // if set, only average recent matches where this stat was > 0
 }[] = [
-  { key: "K/D Ratio", label: "Kill/Death ratio", weakBelow: 0.9, higherIsBetter: true },
-  { key: "ADR", label: "Average damage per round", weakBelow: 65, higherIsBetter: true },
-  { key: "Headshots %", label: "Headshot percentage", weakBelow: 30, higherIsBetter: true },
-  { key: "K/R Ratio", label: "Kills per round", weakBelow: 0.65, higherIsBetter: true },
+  { matchKey: "K/D Ratio", lifetimeKey: "Average K/D Ratio", label: "Kill/Death ratio" },
+  { matchKey: "ADR", lifetimeKey: "ADR", label: "Average damage per round" },
+  { matchKey: "Headshots %", lifetimeKey: "Average Headshots %", label: "Headshot percentage" },
   {
-    key: "Match Entry Success Rate",
+    matchKey: "Match Entry Success Rate",
+    lifetimeKey: "Entry Success Rate",
     label: "Entry duel success rate",
-    weakBelow: 0.4,
-    higherIsBetter: true,
     opportunityKey: "Entry Count",
   },
   {
-    key: "Utility Damage per Round in a Match",
+    matchKey: "Utility Damage per Round in a Match",
+    lifetimeKey: "Utility Damage per Round",
     label: "Utility damage per round",
-    weakBelow: 5,
-    higherIsBetter: true,
   },
   {
-    key: "Flash Success Rate per Match",
+    matchKey: "Flash Success Rate per Match",
+    lifetimeKey: "Flash Success Rate",
     label: "Flash success rate",
-    weakBelow: 0.15,
-    higherIsBetter: true,
     opportunityKey: "Flash Count",
   },
   {
-    key: "Match 1v1 Win Rate",
+    matchKey: "Match 1v1 Win Rate",
+    lifetimeKey: "1v1 Win Rate",
     label: "1v1 clutch win rate",
-    weakBelow: 0.3,
-    higherIsBetter: true,
     opportunityKey: "1v1Count",
   },
   {
-    key: "Match 1v2 Win Rate",
+    matchKey: "Match 1v2 Win Rate",
+    lifetimeKey: "1v2 Win Rate",
     label: "1v2 clutch win rate",
-    weakBelow: 0.15,
-    higherIsBetter: true,
     opportunityKey: "1v2Count",
   },
 ];
@@ -174,16 +171,18 @@ function extractPlayerMatchStats(matchStats: any, playerId: string): Record<stri
 // --- Tool: analyze recent matches and surface weak stat areas ---
 server.tool(
   "faceit_analyze_weaknesses",
-  "Analyze a player's last N CS2 matches and surface which stat areas are weak relative to typical benchmarks (e.g. low ADR, low headshot %, weak entry success, weak clutch conversion). Returns only the flagged weak areas with the player's own averages — no advice on how to fix them.",
+  "Compare a player's average over their last N CS2 matches against their own official FACEIT lifetime average for the same stats (K/D, ADR, headshot %, entry success, utility damage, flash success, clutch conversion). Flags stats where recent performance trails their established lifetime baseline by 10% or more — a real, personally-sourced signal of where they've been slipping, not a generic global benchmark.",
   {
     player_id: z.string().describe("FACEIT player_id"),
     game_id: z.string().default("cs2").describe("Game id, default 'cs2'"),
     num_matches: z.number().min(1).max(30).default(20).describe("Number of recent matches to analyze"),
   },
   async ({ player_id, game_id, num_matches }) => {
-    const history = await faceitFetch(
-      `/players/${player_id}/history?game=${game_id}&offset=0&limit=${num_matches}`
-    );
+    const [history, lifetimeStats] = await Promise.all([
+      faceitFetch(`/players/${player_id}/history?game=${game_id}&offset=0&limit=${num_matches}`),
+      faceitFetch(`/players/${player_id}/stats/${game_id}`),
+    ]);
+    const lifetime: Record<string, string> = lifetimeStats.lifetime ?? {};
     const matchIds: string[] = history.items.map((m: any) => m.match_id);
 
     const rows: Record<string, string>[] = [];
@@ -200,34 +199,39 @@ server.tool(
     }
 
     const weaknesses = WEAKNESS_METRICS.map((metric) => {
+      const baseline = parseFloat(lifetime[metric.lifetimeKey]);
+      if (Number.isNaN(baseline) || baseline <= 0) return undefined;
+
       const opportunities = metric.opportunityKey
         ? rows.filter((r) => parseFloat(r[metric.opportunityKey!]) > 0)
         : rows;
       if (opportunities.length === 0) return undefined;
 
       const values = opportunities
-        .map((r) => parseFloat(r[metric.key]))
+        .map((r) => parseFloat(r[metric.matchKey]))
         .filter((v) => !Number.isNaN(v));
       if (values.length === 0) return undefined;
 
-      const average = values.reduce((a, b) => a + b, 0) / values.length;
-      const isWeak = metric.higherIsBetter ? average < metric.weakBelow : average > metric.weakBelow;
-      if (!isWeak) return undefined;
+      const recentAverage = values.reduce((a, b) => a + b, 0) / values.length;
+      const pctBelowBaseline = (baseline - recentAverage) / baseline;
+      if (pctBelowBaseline < WEAKNESS_MARGIN) return undefined;
 
       return {
         metric: metric.label,
-        your_average: Math.round(average * 100) / 100,
-        benchmark: metric.weakBelow,
+        recent_average: Math.round(recentAverage * 100) / 100,
+        lifetime_average: Math.round(baseline * 100) / 100,
+        pct_below_lifetime_average: Math.round(pctBelowBaseline * 1000) / 10,
         matches_with_opportunity: values.length,
       };
     }).filter((w): w is NonNullable<typeof w> => w !== undefined)
-      .sort((a, b) => a.your_average / a.benchmark - b.your_average / b.benchmark);
+      .sort((a, b) => b.pct_below_lifetime_average - a.pct_below_lifetime_average);
 
     const wins = rows.filter((r) => r["Result"] === "1").length;
 
     const result = {
       matches_analyzed: rows.length,
-      win_rate: Math.round((wins / rows.length) * 1000) / 10,
+      recent_win_rate: Math.round((wins / rows.length) * 1000) / 10,
+      lifetime_win_rate: parseFloat(lifetime["Win Rate %"]) || undefined,
       weaknesses,
     };
 
