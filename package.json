@@ -1,0 +1,22 @@
+{
+  "name": "faceit-mcp",
+  "version": "1.0.0",
+  "description": "MCP server for FACEIT CS2 stats analysis",
+  "type": "module",
+  "main": "build/index.js",
+  "bin": {
+    "faceit-mcp": "build/index.js"
+  },
+  "scripts": {
+    "build": "tsc && chmod +x build/index.js",
+    "start": "node build/index.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.0.0",
+    "zod": "^3.23.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.5.0",
+    "@types/node": "^22.0.0"
+  }
+}
