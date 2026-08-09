@@ -118,42 +118,58 @@ server.tool(
 // WEAKNESS_MARGIN or more represents a genuine dip from their own established level.
 const WEAKNESS_MARGIN = 0.1; // flag when recent average is >=10% below lifetime average
 
+// unit controls display formatting: "number" prints as-is, "percent_raw" appends
+// "%" to a value already on a 0-100 scale, "percent_ratio" multiplies a 0-1 scale
+// value by 100 before appending "%".
+type MetricUnit = "number" | "percent_raw" | "percent_ratio";
+
 const WEAKNESS_METRICS: {
   matchKey: string; // field name in a per-match player_stats blob
   lifetimeKey: string; // field name in the lifetime stats blob
   label: string;
+  unit: MetricUnit;
   opportunityKey?: string; // if set, only average recent matches where this stat was > 0
 }[] = [
-  { matchKey: "K/D Ratio", lifetimeKey: "Average K/D Ratio", label: "Kill/Death ratio" },
-  { matchKey: "ADR", lifetimeKey: "ADR", label: "Average damage per round" },
-  { matchKey: "Headshots %", lifetimeKey: "Average Headshots %", label: "Headshot percentage" },
+  { matchKey: "K/D Ratio", lifetimeKey: "Average K/D Ratio", label: "Kill/Death ratio", unit: "number" },
+  { matchKey: "ADR", lifetimeKey: "ADR", label: "Average damage per round", unit: "number" },
+  {
+    matchKey: "Headshots %",
+    lifetimeKey: "Average Headshots %",
+    label: "Headshot percentage",
+    unit: "percent_raw",
+  },
   {
     matchKey: "Match Entry Success Rate",
     lifetimeKey: "Entry Success Rate",
     label: "Entry duel success rate",
+    unit: "percent_ratio",
     opportunityKey: "Entry Count",
   },
   {
     matchKey: "Utility Damage per Round in a Match",
     lifetimeKey: "Utility Damage per Round",
     label: "Utility damage per round",
+    unit: "number",
   },
   {
     matchKey: "Flash Success Rate per Match",
     lifetimeKey: "Flash Success Rate",
     label: "Flash success rate",
+    unit: "percent_ratio",
     opportunityKey: "Flash Count",
   },
   {
     matchKey: "Match 1v1 Win Rate",
     lifetimeKey: "1v1 Win Rate",
     label: "1v1 clutch win rate",
+    unit: "percent_ratio",
     opportunityKey: "1v1Count",
   },
   {
     matchKey: "Match 1v2 Win Rate",
     lifetimeKey: "1v2 Win Rate",
     label: "1v2 clutch win rate",
+    unit: "percent_ratio",
     opportunityKey: "1v2Count",
   },
 ];
@@ -166,6 +182,12 @@ function extractPlayerMatchStats(matchStats: any, playerId: string): Record<stri
     }
   }
   return undefined;
+}
+
+function formatMetricValue(value: number, unit: MetricUnit): string {
+  if (unit === "percent_raw") return `${Math.round(value * 10) / 10}%`;
+  if (unit === "percent_ratio") return `${Math.round(value * 1000) / 10}%`;
+  return `${Math.round(value * 100) / 100}`;
 }
 
 // --- Tool: analyze recent matches and surface weak stat areas ---
@@ -194,7 +216,7 @@ server.tool(
 
     if (rows.length === 0) {
       return {
-        content: [{ type: "text", text: JSON.stringify({ matches_analyzed: 0, weaknesses: [] }, null, 2) }],
+        content: [{ type: "text", text: `No completed matches found for player_id ${player_id}.` }],
       };
     }
 
@@ -217,26 +239,44 @@ server.tool(
       if (pctBelowBaseline < WEAKNESS_MARGIN) return undefined;
 
       return {
-        metric: metric.label,
-        recent_average: Math.round(recentAverage * 100) / 100,
-        lifetime_average: Math.round(baseline * 100) / 100,
-        pct_below_lifetime_average: Math.round(pctBelowBaseline * 1000) / 10,
-        matches_with_opportunity: values.length,
+        label: metric.label,
+        unit: metric.unit,
+        recentAverage,
+        baseline,
+        pctBelowBaseline,
+        matchesWithOpportunity: values.length,
       };
     }).filter((w): w is NonNullable<typeof w> => w !== undefined)
-      .sort((a, b) => b.pct_below_lifetime_average - a.pct_below_lifetime_average);
+      .sort((a, b) => b.pctBelowBaseline - a.pctBelowBaseline);
 
     const wins = rows.filter((r) => r["Result"] === "1").length;
+    const recentWinRate = Math.round((wins / rows.length) * 1000) / 10;
+    const lifetimeWinRate = parseFloat(lifetime["Win Rate %"]);
 
-    const result = {
-      matches_analyzed: rows.length,
-      recent_win_rate: Math.round((wins / rows.length) * 1000) / 10,
-      lifetime_win_rate: parseFloat(lifetime["Win Rate %"]) || undefined,
-      weaknesses,
-    };
+    const lines: string[] = [];
+    lines.push(`Weakness analysis — last ${rows.length} matches`);
+    lines.push(
+      `Win rate: ${recentWinRate}% recent vs ${Number.isNaN(lifetimeWinRate) ? "n/a" : `${lifetimeWinRate}%`} lifetime`
+    );
+    lines.push("");
+
+    if (weaknesses.length === 0) {
+      lines.push(`No stats trailing your lifetime average by ${WEAKNESS_MARGIN * 100}%+ in this window.`);
+    } else {
+      weaknesses.forEach((w, i) => {
+        lines.push(
+          `${i + 1}. ${w.label}: ${formatMetricValue(w.recentAverage, w.unit)} recent vs ${formatMetricValue(
+            w.baseline,
+            w.unit
+          )} lifetime — ${Math.round(w.pctBelowBaseline * 1000) / 10}% below your baseline (${
+            w.matchesWithOpportunity
+          } matches)`
+        );
+      });
+    }
 
     return {
-      content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+      content: [{ type: "text", text: lines.join("\n") }],
     };
   }
 );
@@ -261,12 +301,7 @@ server.tool(
     const playerMatchStats = extractPlayerMatchStats(matchStats, player_id);
     if (!playerMatchStats) {
       return {
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify({ error: `player_id ${player_id} not found in match ${match_id}` }, null, 2),
-          },
-        ],
+        content: [{ type: "text", text: `player_id ${player_id} not found in match ${match_id}.` }],
       };
     }
 
@@ -286,23 +321,35 @@ server.tool(
       if (pctBelowPro <= 0) return undefined; // matched or beat the pro's benchmark on this stat
 
       return {
-        metric: metric.label,
-        your_value: Math.round(yourValue * 100) / 100,
-        pro_reference: Math.round(proBenchmark * 100) / 100,
-        pct_below_pro: Math.round(pctBelowPro * 1000) / 10,
+        label: metric.label,
+        unit: metric.unit,
+        yourValue,
+        proBenchmark,
+        pctBelowPro,
       };
     }).filter((w): w is NonNullable<typeof w> => w !== undefined)
-      .sort((a, b) => b.pct_below_pro - a.pct_below_pro)
+      .sort((a, b) => b.pctBelowPro - a.pctBelowPro)
       .slice(0, top_n);
 
-    const result = {
-      match_id,
-      pro_reference_player: pro_nickname,
-      weakest_areas: weakestAreas,
-    };
+    const lines: string[] = [];
+    lines.push(`Match ${match_id} — weakest areas vs ${pro_nickname} (pro reference)`);
+    lines.push("");
+
+    if (weakestAreas.length === 0) {
+      lines.push(`No stats trailed ${pro_nickname}'s benchmark in this match.`);
+    } else {
+      weakestAreas.forEach((w, i) => {
+        lines.push(
+          `${i + 1}. ${w.label}: ${formatMetricValue(w.yourValue, w.unit)} you vs ${formatMetricValue(
+            w.proBenchmark,
+            w.unit
+          )} pro — ${Math.round(w.pctBelowPro * 1000) / 10}% below pro`
+        );
+      });
+    }
 
     return {
-      content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+      content: [{ type: "text", text: lines.join("\n") }],
     };
   }
 );

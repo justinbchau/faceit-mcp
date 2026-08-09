@@ -31,6 +31,10 @@ function parseToolText(result) {
   return text ? JSON.parse(text) : undefined;
 }
 
+function toolText(result) {
+  return result?.content?.[0]?.text ?? "";
+}
+
 async function main() {
   const transport = new StdioClientTransport({
     command: process.execPath,
@@ -109,11 +113,11 @@ async function main() {
       name: "faceit_analyze_weaknesses",
       arguments: { player_id: playerId, game_id: "cs2", num_matches: 5 },
     });
-    const weaknessAnalysis = parseToolText(weaknessResult);
+    const weaknessText = toolText(weaknessResult);
     check(
       "faceit_analyze_weaknesses returns analysis",
-      typeof weaknessAnalysis?.matches_analyzed === "number" && Array.isArray(weaknessAnalysis?.weaknesses),
-      JSON.stringify(weaknessAnalysis).slice(0, 200)
+      weaknessText.startsWith("Weakness analysis"),
+      weaknessText.slice(0, 200)
     );
 
     // 7. single-match analysis vs a pro reference player
@@ -122,11 +126,11 @@ async function main() {
         name: "faceit_analyze_match_vs_pro",
         arguments: { match_id: matchId, player_id: playerId, pro_nickname: "donk666" },
       });
-      const vsPro = parseToolText(vsProResult);
+      const vsProText = toolText(vsProResult);
       check(
         "faceit_analyze_match_vs_pro returns analysis",
-        vsPro?.match_id === matchId && Array.isArray(vsPro?.weakest_areas),
-        JSON.stringify(vsPro).slice(0, 200)
+        vsProText.includes(matchId) && vsProText.includes("donk666"),
+        vsProText.slice(0, 200)
       );
     } else {
       console.log("SKIP: no matches found for test player, skipping match-vs-pro check");
