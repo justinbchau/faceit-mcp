@@ -241,6 +241,72 @@ server.tool(
   }
 );
 
+// --- Tool: analyze a single match against a pro/reference player's benchmark ---
+server.tool(
+  "faceit_analyze_match_vs_pro",
+  "Analyze one CS2 match and surface which stat areas were weakest compared to a pro or reference player's FACEIT lifetime average (defaults to donk666). Ranks the metrics with the largest relative shortfall against the pro's benchmark - a way to see what to look into from that specific match, not general advice on how to fix it.",
+  {
+    match_id: z.string().describe("FACEIT match_id to analyze"),
+    player_id: z.string().describe("FACEIT player_id whose performance in this match to analyze"),
+    pro_nickname: z.string().default("donk666").describe("Nickname of the pro/reference player to benchmark against"),
+    game_id: z.string().default("cs2").describe("Game id, default 'cs2'"),
+    top_n: z.number().min(1).max(8).default(3).describe("Number of weakest areas to return"),
+  },
+  async ({ match_id, player_id, pro_nickname, game_id, top_n }) => {
+    const [matchStats, proPlayer] = await Promise.all([
+      faceitFetch(`/matches/${match_id}/stats`),
+      faceitFetch(`/players?nickname=${encodeURIComponent(pro_nickname)}`),
+    ]);
+
+    const playerMatchStats = extractPlayerMatchStats(matchStats, player_id);
+    if (!playerMatchStats) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({ error: `player_id ${player_id} not found in match ${match_id}` }, null, 2),
+          },
+        ],
+      };
+    }
+
+    const proStats = await faceitFetch(`/players/${proPlayer.player_id}/stats/${game_id}`);
+    const proLifetime: Record<string, string> = proStats.lifetime ?? {};
+
+    const weakestAreas = WEAKNESS_METRICS.map((metric) => {
+      const proBenchmark = parseFloat(proLifetime[metric.lifetimeKey]);
+      if (Number.isNaN(proBenchmark) || proBenchmark <= 0) return undefined;
+
+      if (metric.opportunityKey && !(parseFloat(playerMatchStats[metric.opportunityKey]) > 0)) return undefined;
+
+      const yourValue = parseFloat(playerMatchStats[metric.matchKey]);
+      if (Number.isNaN(yourValue)) return undefined;
+
+      const pctBelowPro = (proBenchmark - yourValue) / proBenchmark;
+      if (pctBelowPro <= 0) return undefined; // matched or beat the pro's benchmark on this stat
+
+      return {
+        metric: metric.label,
+        your_value: Math.round(yourValue * 100) / 100,
+        pro_reference: Math.round(proBenchmark * 100) / 100,
+        pct_below_pro: Math.round(pctBelowPro * 1000) / 10,
+      };
+    }).filter((w): w is NonNullable<typeof w> => w !== undefined)
+      .sort((a, b) => b.pct_below_pro - a.pct_below_pro)
+      .slice(0, top_n);
+
+    const result = {
+      match_id,
+      pro_reference_player: pro_nickname,
+      weakest_areas: weakestAreas,
+    };
+
+    return {
+      content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+    };
+  }
+);
+
 async function main() {
   const transport = new StdioServerTransport();
   await server.connect(transport);

@@ -43,8 +43,8 @@ async function main() {
   try {
     const tools = await client.listTools();
     check(
-      "server lists all 6 tools",
-      tools.tools.length === 6,
+      "server lists all 7 tools",
+      tools.tools.length === 7,
       `got ${tools.tools.length}: ${tools.tools.map((t) => t.name).join(", ")}`
     );
 
@@ -115,6 +115,22 @@ async function main() {
       typeof weaknessAnalysis?.matches_analyzed === "number" && Array.isArray(weaknessAnalysis?.weaknesses),
       JSON.stringify(weaknessAnalysis).slice(0, 200)
     );
+
+    // 7. single-match analysis vs a pro reference player
+    if (matchId) {
+      const vsProResult = await client.callTool({
+        name: "faceit_analyze_match_vs_pro",
+        arguments: { match_id: matchId, player_id: playerId, pro_nickname: "donk666" },
+      });
+      const vsPro = parseToolText(vsProResult);
+      check(
+        "faceit_analyze_match_vs_pro returns analysis",
+        vsPro?.match_id === matchId && Array.isArray(vsPro?.weakest_areas),
+        JSON.stringify(vsPro).slice(0, 200)
+      );
+    } else {
+      console.log("SKIP: no matches found for test player, skipping match-vs-pro check");
+    }
   } finally {
     await client.close();
   }
